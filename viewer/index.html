@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReplayForge trace viewer</title>
+<style>
+  :root {
+    --bg: #fbfaf8; --panel: #ffffff; --ink: #1d1d1b; --muted: #6f6d66; --line: #e4e1da;
+    --lane: #f3f1ec; --msg: #8a877e; --accent: #2f6fdb; --bad: #c8372d; --fault: #b7791f; --good: #2e8b57;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  .btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  .btn:hover { border-color: var(--muted); }
+  #violation { display: none; margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--bad); border-radius: 8px; background: #fbeceb; color: #7d1f19; }
+  #violation b { color: var(--bad); }
+  main { display: grid; grid-template-columns: 1fr 380px; gap: 0; flex: 1; min-height: 0; margin-top: 12px; border-top: 1px solid var(--line); }
+  #stage { position: relative; overflow: hidden; border-right: 1px solid var(--line); }
+  canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+  canvas.drag { cursor: grabbing; }
+  aside { display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+  aside .controls { padding: 12px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  aside input[type=search] { flex: 1; min-width: 140px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  #events { overflow: auto; flex: 1; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .ev { padding: 4px 12px; border-bottom: 1px solid #f1efea; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev:hover { background: #f6f4ef; }
+  .ev.cur { background: #e8effc; }
+  .ev .t { color: var(--muted); display: inline-block; width: 70px; }
+  .ev.note { color: var(--accent); }
+  .ev.fault { color: var(--fault); }
+  .ev.bad { color: var(--bad); font-weight: 600; }
+  #drop { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); padding: 40px; }
+  #drop b { color: var(--ink); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ReplayForge trace viewer</h1>
+  <label class="btn">Open trace…<input id="file" type="file" accept=".json" hidden></label>
+  <span class="meta" id="meta">No trace loaded</span>
+  <span class="legend">
+    <span style="--c: var(--msg)">message</span>
+    <span style="--c: var(--accent)">leader</span>
+    <span style="--c: var(--fault)">fault</span>
+    <span style="--c: var(--bad)">violation</span>
+  </span>
+</header>
+<div id="violation"></div>
+<main>
+  <div id="stage">
+    <canvas id="cv"></canvas>
+    <div id="drop"><div><b>Drop a trace JSON here</b>, or open one above.<br>Make one with <code>rf run --seed 42 --bug 4 --trace trace.json</code>.<br>Scroll to zoom, drag to pan, ← → to step through events.</div></div>
+  </div>
+  <aside>
+    <div class="controls">
+      <button class="btn" id="prev">← Prev</button>
+      <button class="btn" id="next">Next →</button>
+      <button class="btn" id="jump">Jump to violation</button>
+      <input type="search" id="filter" placeholder="Filter, e.g. LEADER or n2">
+    </div>
+    <div id="events"></div>
+  </aside>
+</main>
+<script>
+"use strict";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const state = { trace: null, lanes: 0, t0: 0, t1: 1, cursor: -1, rows: [], filter: "" };
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const LANE_H = 44, TOP = 36, LEFT = 64;
+
+function load(data) {
+  if (data.format !== "replayforge-trace-v1") { alert("Not a ReplayForge trace"); return; }
+  state.trace = data;
+  state.lanes = data.servers + data.clients;
+  const last = data.trace.length ? data.trace[data.trace.length - 1].t : data.horizon_us;
+  state.t0 = 0;
+  state.t1 = Math.max(last, 1) * 1.02;
+  state.cursor = -1;
+  // Leader intervals per node, from role-change notes.
+  state.leaderSpans = [];
+  const open = {};
+  for (const e of data.trace) {
+    if (e.k !== "note") continue;
+    if (e.d.startsWith("-> LEADER")) open[e.n] = e.t;
+    else if ((e.d.startsWith("-> follower") || e.d.startsWith("recovered")) && open[e.n] !== undefined) {
+      state.leaderSpans.push([e.n, open[e.n], e.t]); delete open[e.n];
+    }
+  }
+  for (const n in open) state.leaderSpans.push([+n, open[n], last]);
+  // Crashed intervals per node.
+  state.down = [];
+  const downAt = {};
+  for (const e of data.trace) {
+    if (e.k === "fault" && e.d.startsWith("crash n")) downAt[+e.d.split(" ")[1].slice(1)] = e.t;
+    if ((e.k === "start") && downAt[e.n] !== undefined) { state.down.push([e.n, downAt[e.n], e.t]); delete downAt[e.n]; }
+  }
+  for (const n in downAt) state.down.push([+n, downAt[n], last]);
+  document.getElementById("drop").style.display = "none";
+  const v = data.violation;
+  document.getElementById("meta").textContent =
+    `seed ${data.seed} · ${data.servers} servers, ${data.clients} clients · ${data.events} events · strategy ${data.strategy} · hash ${data.trace_hash}`;
+  const vb = document.getElementById("violation");
+  if (v) { vb.style.display = "block"; vb.innerHTML = `<b>${esc(v.invariant)}</b> violated at event ${v.event_index} (t = ${(v.at_us / 1e6).toFixed(3)} s): ${esc(v.detail)}`; }
+  else { vb.style.display = "none"; }
+  renderList();
+  draw();
+}
+
+function esc(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function laneName(n) { return n < state.trace.servers ? "n" + n : "c" + n; }
+function X(t) { return LEFT + (t - state.t0) / (state.t1 - state.t0) * (cv.clientWidth - LEFT - 16); }
+function Y(n) { return TOP + n * LANE_H + LANE_H / 2; }
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cv.clientWidth, cv.clientHeight);
+  if (!state.trace) return;
+  const d = state.trace, W = cv.clientWidth;
+  ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+  // lanes
+  for (let n = 0; n < state.lanes; n++) {
+    ctx.fillStyle = n % 2 ? "#fff" : css("--lane");
+    ctx.fillRect(LEFT, Y(n) - LANE_H / 2, W - LEFT, LANE_H);
+    ctx.fillStyle = css("--ink"); ctx.textAlign = "right";
+    ctx.fillText(laneName(n), LEFT - 10, Y(n) + 4);
+  }
+  // time axis
+  ctx.textAlign = "center"; ctx.fillStyle = css("--muted");
+  const span = state.t1 - state.t0, step = niceStep(span / 8);
+  for (let t = Math.ceil(state.t0 / step) * step; t <= state.t1; t += step) {
+    ctx.fillText((t / 1e6).toFixed(step < 1e5 ? 3 : 2) + "s", X(t), 22);
+    ctx.fillStyle = css("--line"); ctx.fillRect(X(t), TOP, 1, state.lanes * LANE_H); ctx.fillStyle = css("--muted");
+  }
+  // everything below is clipped to the plot area
+  ctx.save(); ctx.beginPath(); ctx.rect(LEFT, 0, W - LEFT, cv.clientHeight); ctx.clip();
+  // down and leader spans
+  for (const [n, a, b] of state.down) { ctx.fillStyle = "rgba(0,0,0,0.08)"; ctx.fillRect(X(a), Y(n) - LANE_H / 2, Math.max(1, X(b) - X(a)), LANE_H); }
+  for (const [n, a, b] of state.leaderSpans) { ctx.fillStyle = "rgba(47,111,219,0.18)"; ctx.fillRect(X(a), Y(n) - 7, Math.max(2, X(b) - X(a)), 14); }
+  // quiet period
+  const q = d.horizon_us - d.quiet_us;
+  if (q >= state.t0 && q <= state.t1) { ctx.fillStyle = css("--good"); ctx.fillRect(X(q), TOP, 1.5, state.lanes * LANE_H); ctx.fillText("faults healed", X(q), TOP + state.lanes * LANE_H + 14); }
+  // events in view only (virtualised)
+  const lo = lowerBound(d.trace, state.t0), hi = lowerBound(d.trace, state.t1);
+  const dense = (hi - lo) > 4000;
+  for (let i = lo; i < hi; i++) {
+    const e = d.trace[i];
+    if (e.k === "deliver" && e.f >= 0 && !dense) {
+      ctx.strokeStyle = "rgba(138,135,126,0.55)"; ctx.lineWidth = 1;
+      arrow(X(e.s), Y(e.f), X(e.t), Y(e.n));
+    } else if (e.k === "fault") {
+      ctx.fillStyle = css("--fault"); ctx.fillRect(X(e.t), TOP, 1.5, state.lanes * LANE_H);
+    } else if (e.k === "note" && e.d.startsWith("-> LEADER")) {
+      ctx.fillStyle = css("--accent"); ctx.beginPath(); ctx.arc(X(e.t), Y(e.n), 5, 0, 7); ctx.fill();
+    } else if (e.k === "note" && e.d.startsWith("dropped")) {
+      ctx.fillStyle = "rgba(200,55,45,0.45)"; ctx.fillRect(X(e.t) - 1.5, Y(e.n) + 10, 3, 3);
+    }
+  }
+  if (d.violation) { const x = X(d.violation.at_us); ctx.fillStyle = css("--bad"); ctx.fillRect(x - 1, TOP - 6, 2.5, state.lanes * LANE_H + 12); }
+  if (state.cursor >= 0) {
+    const e = d.trace[state.cursor]; const x = X(e.t);
+    ctx.fillStyle = "rgba(47,111,219,0.9)"; ctx.fillRect(x, TOP - 4, 1, state.lanes * LANE_H + 8);
+    if (e.n >= 0) { ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, Y(e.n), 8, 0, 7); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+function arrow(x1, y1, x2, y2) {
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  ctx.beginPath(); ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - 6 * Math.cos(a - 0.4), y2 - 6 * Math.sin(a - 0.4));
+  ctx.lineTo(x2 - 6 * Math.cos(a + 0.4), y2 - 6 * Math.sin(a + 0.4));
+  ctx.closePath(); ctx.fillStyle = "rgba(138,135,126,0.8)"; ctx.fill();
+}
+function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw))); for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
+function lowerBound(arr, t) { let a = 0, b = arr.length; while (a < b) { const m = (a + b) >> 1; if (arr[m].t < t) a = m + 1; else b = m; } return a; }
+
+function renderList() {
+  const box = document.getElementById("events");
+  const f = state.filter.toLowerCase();
+  const rows = [];
+  state.trace.trace.forEach((e, i) => {
+    const who = e.n >= 0 ? laneName(e.n) : "sim";
+    const text = `${who} ${e.k === "deliver" ? laneName(e.f) + "→ " : ""}${e.d}`;
+    if (f && !text.toLowerCase().includes(f)) return;
+    rows.push([i, e, text]);
+  });
+  state.rows = rows;
+  // Render at most 3000 rows; the canvas carries the rest.
+  const v = state.trace.violation;
+  box.innerHTML = rows.slice(0, 3000).map(([i, e, text]) => {
+    const cls = e.k === "fault" ? "fault" : e.k === "note" ? "note" : "";
+    const bad = v && e.i === v.event_index - 1 ? " bad" : "";
+    return `<div class="ev ${cls}${bad}" data-i="${i}"><span class="t">${(e.t / 1e6).toFixed(3)}s</span>${esc(text)}</div>`;
+  }).join("");
+}
+function setCursor(i, center) {
+  if (!state.trace) return;
+  state.cursor = Math.max(0, Math.min(state.trace.trace.length - 1, i));
+  const t = state.trace.trace[state.cursor].t;
+  if (center || t < state.t0 || t > state.t1) { const w = state.t1 - state.t0; state.t0 = t - w / 2; state.t1 = t + w / 2; }
+  document.querySelectorAll(".ev.cur").forEach(el => el.classList.remove("cur"));
+  const el = document.querySelector(`.ev[data-i="${state.cursor}"]`);
+  if (el) { el.classList.add("cur"); el.scrollIntoView({ block: "nearest" }); }
+  draw();
+}
+
+document.getElementById("events").addEventListener("click", ev => { const el = ev.target.closest(".ev"); if (el) setCursor(+el.dataset.i, true); });
+document.getElementById("next").onclick = () => setCursor(state.cursor + 1);
+document.getElementById("prev").onclick = () => setCursor(state.cursor - 1);
+document.getElementById("jump").onclick = () => {
+  const v = state.trace && state.trace.violation; if (!v) return;
+  state.t0 = v.at_us - 120000; state.t1 = v.at_us + 30000;  // zoom to the last 120 ms before it
+  setCursor(lowerBound(state.trace.trace, v.at_us + 1) - 1, false);
+};
+document.getElementById("filter").oninput = e => { state.filter = e.target.value; if (state.trace) renderList(); };
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowRight") setCursor(state.cursor + 1);
+  if (e.key === "ArrowLeft") setCursor(state.cursor - 1);
+});
+cv.addEventListener("wheel", e => {
+  if (!state.trace) return; e.preventDefault();
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  const t = state.t0 + (x - LEFT) / (cv.clientWidth - LEFT - 16) * (state.t1 - state.t0);
+  const k = Math.exp(e.deltaY * 0.0015);
+  state.t0 = t - (t - state.t0) * k; state.t1 = t + (state.t1 - t) * k;
+  if (state.t1 - state.t0 < 1000) state.t1 = state.t0 + 1000;
+  draw();
+}, { passive: false });
+let drag = null;
+cv.addEventListener("mousedown", e => { drag = { x: e.clientX, t0: state.t0, t1: state.t1 }; cv.classList.add("drag"); });
+window.addEventListener("mouseup", () => { drag = null; cv.classList.remove("drag"); });
+window.addEventListener("mousemove", e => {
+  if (!drag || !state.trace) return;
+  const dt = (e.clientX - drag.x) / (cv.clientWidth - LEFT - 16) * (drag.t1 - drag.t0);
+  state.t0 = drag.t0 - dt; state.t1 = drag.t1 - dt; draw();
+});
+window.addEventListener("resize", draw);
+document.getElementById("file").onchange = async e => { const f = e.target.files[0]; if (f) load(JSON.parse(await f.text())); };
+const stage = document.getElementById("stage");
+stage.addEventListener("dragover", e => e.preventDefault());
+stage.addEventListener("drop", async e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(JSON.parse(await f.text())); });
+const url = new URLSearchParams(location.search).get("trace") || (location.hash.length > 1 ? null : null);
+if (url) fetch(url).then(r => r.json()).then(load).catch(() => {});
+else fetch("examples/stale-suffix.min.json").then(r => r.ok ? r.json() : null).then(d => d && load(d)).catch(() => {});
+</script>
+</body>
+</html>

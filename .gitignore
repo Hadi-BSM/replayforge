@@ -1,0 +1,4 @@
+build*/
+*.rfr.tmp
+/results*.csv
+.DS_Store

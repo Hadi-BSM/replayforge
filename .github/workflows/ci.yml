@@ -1,0 +1,45 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cxx: g++ }
+          - { os: ubuntu-latest, cxx: clang++ }
+          - { os: macos-latest, cxx: clang++ }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determinism lint
+        run: ./scripts/check_determinism.sh
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+      - name: Build
+        run: cmake --build build -j 4
+      - name: Unit, property and planted-bug tests (incl. golden cross-platform hashes)
+        run: ctest --test-dir build --output-on-failure -j 4
+      - name: Every seed replays to the same trace
+        run: ./scripts/check_replay.sh build/rf
+      - name: Minimal repro in the repo still reproduces exactly
+        run: ./build/rf replay viewer/examples/stale-suffix.rfr
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DRF_SANITIZE=ON
+      - run: cmake --build build -j 4
+      - run: ctest --test-dir build --output-on-failure -j 4 -E "AllFaults|PctAndFifo|PlantedBug|OneMinimal"
+  pages:
+    if: github.ref == 'refs/heads/main'
+    continue-on-error: true
+    needs: build-test
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pages: write, id-token: write }
+    environment: { name: github-pages }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: viewer }
+      - uses: actions/deploy-pages@v4

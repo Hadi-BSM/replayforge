@@ -1,0 +1,17 @@
+replayforge-repro v1
+seed 2
+servers 3
+clients 2
+ops 3
+bugs 16
+leader_noop 1
+strategy random
+pct_depth 3
+horizon_us 10000000
+quiet_us 3000000
+invariant state machine safety
+trace_hash 2235588514435241244
+event_index 648
+plan
+988000 2 2 0 0
+1718000 0 2 1 0

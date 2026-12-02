@@ -1,0 +1,23 @@
+bug_id,bug,strategy,seeds_budget,found,first_failing_seed,seeds_to_failure,wall_seconds,invariant,faults_before,faults_after,events_before,events_after,min_seconds
+0,"none (correct build)",random,100000,0,,,36.7511,,,,,,
+0,"none (correct build)",pct,100000,0,,,35.9656,,,,,,
+1,"vote-no-log-check",random,100000,1,1,1,0.000312304,"leader completeness",18,3,645,793,0.0232709
+1,"vote-no-log-check",pct,100000,1,1,1,0.000384834,"leader completeness",18,3,628,858,0.0292092
+2,"vote-before-fsync",random,100000,1,6056,6056,2.15016,"election safety",23,9,583,537,0.16368
+2,"vote-before-fsync",pct,100000,1,42824,42824,15.641,"state machine safety",22,12,804,1243,0.129654
+3,"figure8-commit",random,100000,0,,,37.1068,,,,,,
+3,"figure8-commit",pct,100000,0,,,36.7916,,,,,,
+4,"keep-stale-suffix",random,100000,1,2,2,0.00100721,"state machine safety",22,2,349,648,0.00897973
+4,"keep-stale-suffix",pct,100000,1,2,2,0.000982233,"state machine safety",22,2,349,648,0.00899964
+5,"leader-keeps-role",random,100000,1,1,1,0.000399447,"election safety",18,1,230,773,0.00749226
+5,"leader-keeps-role",pct,100000,1,1,1,0.000255003,"election safety",18,1,231,774,0.00750044
+6,"apply-uncommitted",random,100000,1,258,258,0.088488,"state machine safety",21,4,598,756,0.0625772
+6,"apply-uncommitted",pct,100000,1,181,181,0.0648634,"state machine safety",22,8,1140,1278,0.0783428
+7,"ack-before-fsync",random,100000,1,3597,3597,1.32522,"leader completeness",19,5,840,726,0.0622363
+7,"ack-before-fsync",pct,100000,1,2418,2418,0.852168,"leader completeness",21,6,442,554,0.0410079
+8,"stale-local-read",random,100000,1,109,109,0.0317459,"linearizability",24,1,1802,1262,0.0071623
+8,"stale-local-read",pct,100000,1,20,20,0.00653557,"linearizability",17,2,1457,1368,0.0163412
+9,"no-checksum",random,100000,1,50,50,0.0179126,"state machine safety",21,2,281,393,0.00916518
+9,"no-checksum",pct,100000,1,50,50,0.0284101,"state machine safety",21,2,281,393,0.0100986
+3b,"figure8-commit, no leader no-op",random,100000,1,926,926,0.319685,"leader completeness",21,16,1171,1181,0.0972784
+3b,"figure8-commit, no leader no-op",pct,100000,1,1708,1708,0.601651,"leader completeness",17,4,278,278,0.0246747
